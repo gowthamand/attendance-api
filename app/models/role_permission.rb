@@ -1,0 +1,2 @@
+class RolePermission
+end

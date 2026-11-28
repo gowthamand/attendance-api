@@ -1,0 +1,7 @@
+.git
+.bundle
+log
+tmp
+.env
+.DS_Store
+README.md
