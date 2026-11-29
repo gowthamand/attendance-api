@@ -23,6 +23,10 @@ Rails.application.routes.draw do
       resources :roles
       resources :permissions
       resources :leave_requests
+      namespace :portal do
+        get "attendance/today", to: "attendance#today"
+        post "attendance/punch", to: "attendance#punch"
+      end
       resources :payrolls do
         member do
           get :payslip

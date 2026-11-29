@@ -51,7 +51,7 @@ class RedisDataStore
 
     def create_user(attrs)
       with_data do |current|
-        values = attributes(attrs, %w[first_name last_name email phone role_id active password password_confirmation])
+        values = attributes(attrs, %w[first_name last_name email phone role_id employee_id active password password_confirmation])
         values["email"] = normalize_email(values["email"])
         validate_user!(current, values, nil, true)
         now = timestamp
@@ -62,6 +62,7 @@ class RedisDataStore
           "email" => values["email"],
           "phone" => blank_to_nil(values["phone"]),
           "role_id" => values["role_id"].to_i,
+          "employee_id" => values["employee_id"].present? ? values["employee_id"].to_i : nil,
           "active" => cast_boolean(values.fetch("active", true)),
           "password_digest" => BCrypt::Password.create(values["password"].to_s),
           "created_at" => now,
@@ -75,7 +76,7 @@ class RedisDataStore
     def update_user(id, attrs)
       with_data do |current|
         record = find_record(current, "users", id)
-        values = attributes(attrs, %w[first_name last_name email phone role_id active password password_confirmation])
+        values = attributes(attrs, %w[first_name last_name email phone role_id employee_id active password password_confirmation])
         values["email"] = normalize_email(values["email"]) if values.key?("email")
         merged = record.merge(values.reject { |key, value| key == "password_confirmation" || (key == "password" && value.blank?) })
         validate_user!(current, merged.merge("password_confirmation" => values["password_confirmation"]), record["id"], values.key?("password") && values["password"].present?)
@@ -244,6 +245,7 @@ class RedisDataStore
         current["employees"].delete(record)
         current["attendance_records"].delete_if { |attendance_record| attendance_record["employee_id"].to_i == record["id"].to_i }
         current["payrolls"].delete_if { |payroll| payroll["employee_id"].to_i == record["id"].to_i }
+        current["users"].each { |user| user["employee_id"] = nil if user["employee_id"].to_i == record["id"].to_i }
         true
       end
     end
@@ -317,6 +319,73 @@ class RedisDataStore
       }
     end
 
+
+
+    def portal_attendance_today(user)
+      current = data
+      employee = employee_for_user!(current, user)
+      selected_date = date_string(Date.current)
+      record = current["attendance_records"].find { |attendance_record| attendance_record["employee_id"].to_i == employee["id"].to_i && attendance_record["work_date"].to_s == selected_date }
+      {
+        "employee" => employee.slice("id", "first_name", "last_name", "email", "department", "position", "active"),
+        "work_date" => selected_date,
+        "attendance_record" => record ? serialize_attendance_record(record, current) : nil,
+        "can_punch_in" => record.nil? || record["check_in"].blank?,
+        "can_punch_out" => record.present? && record["check_in"].present? && record["check_out"].blank?
+      }
+    end
+
+    def punch_attendance(user, attrs = {})
+      with_data do |current|
+        employee = employee_for_user!(current, user)
+        values = attributes(attrs || {}, %w[punch_type notes])
+        punch_type = values["punch_type"].presence
+        raise ValidationError, "Punch type is invalid" if punch_type.present? && !%w[in out].include?(punch_type)
+
+        selected_date = date_string(Date.current)
+        now = timestamp
+        current_time = time_string(Time.current)
+        record = current["attendance_records"].find { |attendance_record| attendance_record["employee_id"].to_i == employee["id"].to_i && attendance_record["work_date"].to_s == selected_date }
+
+        if record.nil?
+          raise ValidationError, "Check in is required before check out" if punch_type == "out"
+
+          record = {
+            "id" => next_id(current, "attendance_records"),
+            "employee_id" => employee["id"].to_i,
+            "work_date" => selected_date,
+            "check_in" => current_time,
+            "check_out" => nil,
+            "status" => "present",
+            "notes" => blank_to_nil(values["notes"]),
+            "created_at" => now,
+            "updated_at" => now
+          }
+          validate_attendance_record!(current, record, nil)
+          current["attendance_records"] << record
+          actual_punch_type = "in"
+        else
+          actual_punch_type = punch_type.presence || (record["check_in"].blank? ? "in" : "out")
+          if actual_punch_type == "in"
+            raise ValidationError, "Check in already punched for today" if record["check_in"].present?
+
+            merged = record.merge("check_in" => current_time)
+          else
+            raise ValidationError, "Check in is required before check out" if record["check_in"].blank?
+            raise ValidationError, "Check out already punched for today" if record["check_out"].present?
+
+            merged = record.merge("check_out" => current_time)
+          end
+
+          merged["notes"] = values["notes"] if values.key?("notes")
+          validate_attendance_record!(current, merged, record["id"])
+          record.merge!(clean_attendance_values(merged))
+          record["updated_at"] = now
+        end
+
+        serialize_attendance_record(record, current).merge("punch_type" => actual_punch_type, "punched_at" => now)
+      end
+    end
 
     def payroll(id)
       current = data
@@ -513,12 +582,16 @@ class RedisDataStore
       roles = [
         { "id" => 1, "name" => "Admin", "description" => "Full access to attendance and user administration", "active" => true, "permission_ids" => permissions.map { |permission| permission["id"] } },
         { "id" => 2, "name" => "Manager", "description" => "Manage employee attendance", "active" => true, "permission_ids" => permissions.select { |permission| %w[employees attendance leave].include?(permission["resource"]) }.map { |permission| permission["id"] } },
-        { "id" => 3, "name" => "Viewer", "description" => "Read-only attendance access", "active" => true, "permission_ids" => permissions.select { |permission| %w[employees.read attendance.read leave.read].include?(permission["name"]) }.map { |permission| permission["id"] } }
+        { "id" => 3, "name" => "Viewer", "description" => "Read-only attendance access", "active" => true, "permission_ids" => permissions.select { |permission| %w[employees.read attendance.read leave.read].include?(permission["name"]) }.map { |permission| permission["id"] } },
+        { "id" => 4, "name" => "Employee", "description" => "Employee self-service portal access", "active" => true, "permission_ids" => permissions.select { |permission| %w[attendance.read leave.read].include?(permission["name"]) }.map { |permission| permission["id"] } }
       ].map { |record| record.merge("created_at" => now, "updated_at" => now) }
       users = [
-        { "id" => 1, "first_name" => "System", "last_name" => "Admin", "email" => "admin@example.com", "phone" => "9876543210", "role_id" => 1, "active" => true },
-        { "id" => 2, "first_name" => "Attendance", "last_name" => "Manager", "email" => "manager@example.com", "phone" => "9876543211", "role_id" => 2, "active" => true },
-        { "id" => 3, "first_name" => "Team", "last_name" => "Viewer", "email" => "viewer@example.com", "phone" => "9876543212", "role_id" => 3, "active" => true }
+        { "id" => 1, "first_name" => "System", "last_name" => "Admin", "email" => "admin@example.com", "phone" => "9876543210", "role_id" => 1, "employee_id" => nil, "active" => true },
+        { "id" => 2, "first_name" => "Attendance", "last_name" => "Manager", "email" => "manager@example.com", "phone" => "9876543211", "role_id" => 2, "employee_id" => nil, "active" => true },
+        { "id" => 3, "first_name" => "Team", "last_name" => "Viewer", "email" => "viewer@example.com", "phone" => "9876543212", "role_id" => 3, "employee_id" => nil, "active" => true },
+        { "id" => 4, "first_name" => "Anika", "last_name" => "Rao", "email" => "anika.rao@example.com", "phone" => "9876543213", "role_id" => 4, "employee_id" => 1, "active" => true },
+        { "id" => 5, "first_name" => "Vikram", "last_name" => "Singh", "email" => "vikram.singh@example.com", "phone" => "9876543214", "role_id" => 4, "employee_id" => 2, "active" => true },
+        { "id" => 6, "first_name" => "Meera", "last_name" => "Iyer", "email" => "meera.iyer@example.com", "phone" => "9876543215", "role_id" => 4, "employee_id" => 3, "active" => true }
       ].map { |record| record.merge("password_digest" => BCrypt::Password.create("password123"), "created_at" => now, "updated_at" => now) }
       employees = [
         { "id" => 1, "first_name" => "Anika", "last_name" => "Rao", "email" => "anika.rao@example.com", "department" => "Engineering", "position" => "Developer", "active" => true },
@@ -610,11 +683,11 @@ class RedisDataStore
       {
         "meta" => {
           "permissions_next_id" => 12,
-          "roles_next_id" => 4,
-          "users_next_id" => 4,
+          "roles_next_id" => 5,
+          "users_next_id" => 7,
           "employees_next_id" => 4,
           "attendance_records_next_id" => 4,
-          "leave_requests_next_id" => 4,
+          "leave_requests_next_id" => 7,
           "payrolls_next_id" => 4
         },
         "permissions" => permissions,
@@ -655,6 +728,7 @@ class RedisDataStore
       end
       changed = true if ensure_permission!(current, "payroll.read", "payroll", "read", "View payroll and payslip records")
       changed = true if ensure_permission!(current, "payroll.manage", "payroll", "manage", "Create and update payroll and payslip records")
+      changed = true if ensure_role!(current, "Employee", "Employee self-service portal access", %w[attendance.read leave.read])
       admin_role = current["roles"].find { |role| role["name"] == "Admin" }
       if admin_role
         permission_ids = current["permissions"].map { |permission| permission["id"].to_i }
@@ -685,6 +759,24 @@ class RedisDataStore
       true
     end
 
+
+    def ensure_role!(current, name, description, permission_names)
+      return false if current["roles"].any? { |role| role["name"] == name }
+
+      now = timestamp
+      permission_ids = current["permissions"].select { |permission| permission_names.include?(permission["name"]) }.map { |permission| permission["id"] }
+      current["roles"] << {
+        "id" => next_id(current, "roles"),
+        "name" => name,
+        "description" => description,
+        "active" => true,
+        "permission_ids" => permission_ids,
+        "created_at" => now,
+        "updated_at" => now
+      }
+      true
+    end
+
     def attributes(attrs, allowed)
       source = attrs.to_h.each_with_object({}) { |(key, value), memo| memo[key.to_s] = value }
       allowed.each_with_object({}) { |key, memo| memo[key] = source[key] if source.key?(key) }
@@ -696,6 +788,8 @@ class RedisDataStore
       messages << "Last name can't be blank" if values["last_name"].blank?
       messages << "Email can't be blank" if values["email"].blank?
       messages << "Role must exist" unless current["roles"].any? { |role| role["id"].to_i == values["role_id"].to_i }
+      messages << "Employee must exist" if values["employee_id"].present? && !current["employees"].any? { |employee| employee["id"].to_i == values["employee_id"].to_i }
+      messages << "Employee has already been assigned" if values["employee_id"].present? && current["users"].any? { |user| user["id"].to_i != existing_id.to_i && user["employee_id"].to_i == values["employee_id"].to_i }
       messages << "Email has already been taken" if values["email"].present? && current["users"].any? { |user| user["id"].to_i != existing_id.to_i && user["email"] == values["email"] }
       if password_required
         messages << "Password can't be blank" if values["password"].blank?
@@ -793,12 +887,13 @@ class RedisDataStore
     end
 
     def clean_user_values(values)
-      values.slice("first_name", "last_name", "email", "phone", "role_id", "active").merge(
+      values.slice("first_name", "last_name", "email", "phone", "role_id", "employee_id", "active").merge(
         "first_name" => values["first_name"].to_s.strip,
         "last_name" => values["last_name"].to_s.strip,
         "email" => normalize_email(values["email"]),
         "phone" => blank_to_nil(values["phone"]),
         "role_id" => values["role_id"].to_i,
+        "employee_id" => values["employee_id"].present? ? values["employee_id"].to_i : nil,
         "active" => cast_boolean(values["active"])
       )
     end
@@ -890,9 +985,11 @@ class RedisDataStore
 
     def serialize_user(record, current)
       role_record = current["roles"].find { |role| role["id"].to_i == record["role_id"].to_i }
-      record.slice("id", "first_name", "last_name", "email", "phone", "role_id", "active", "created_at", "updated_at").merge(
+      employee_record = current["employees"].find { |employee| employee["id"].to_i == record["employee_id"].to_i }
+      record.slice("id", "first_name", "last_name", "email", "phone", "role_id", "employee_id", "active", "created_at", "updated_at").merge(
         "full_name" => [record["first_name"], record["last_name"]].join(" "),
-        "role" => role_record ? serialize_role(role_record, current) : nil
+        "role" => role_record ? serialize_role(role_record, current) : nil,
+        "employee" => employee_record&.slice("id", "first_name", "last_name", "email", "department", "position", "active")
       )
     end
 
@@ -923,6 +1020,17 @@ class RedisDataStore
     def serialize_leave_request(record, current)
       user_record = current["users"].find { |item| item["id"].to_i == record["user_id"].to_i }
       record.merge("user" => user_record ? serialize_user(user_record, current).slice("id", "first_name", "last_name", "email", "full_name") : nil)
+    end
+
+
+    def employee_for_user!(current, user)
+      employee = nil
+      employee = current["employees"].find { |record| record["id"].to_i == user["employee_id"].to_i } if user["employee_id"].present?
+      employee ||= current["employees"].find { |record| normalize_email(record["email"]) == normalize_email(user["email"]) }
+      raise NotFound, "Employee profile not found for current user" unless employee
+      raise ValidationError, "Employee profile is inactive" unless truthy?(employee["active"])
+
+      employee
     end
 
     def password_matches?(user, password)
@@ -1002,6 +1110,10 @@ class RedisDataStore
 
     def timestamp
       Time.current.iso8601
+    end
+
+    def time_string(value)
+      value.strftime("%H:%M")
     end
 
     def date_string(value)

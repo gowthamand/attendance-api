@@ -35,7 +35,7 @@ class ApiDocsController < ActionController::API
       info: {
         title: "Attendance API",
         version: "1.0.0",
-        description: "Rails API backend for employee attendance, leave, payroll, payslips, roles, permissions, and users."
+        description: "Rails API backend for employee attendance, portal punch-in/out, leave, payroll, payslips, roles, permissions, and users."
       },
       servers: [
         { url: "/", description: "Current deployment" }
@@ -43,6 +43,7 @@ class ApiDocsController < ActionController::API
       tags: [
         { name: "System" },
         { name: "Authentication" },
+        { name: "Portal" },
         { name: "Employees" },
         { name: "Users" },
         { name: "Roles" },
@@ -106,7 +107,9 @@ class ApiDocsController < ActionController::API
               email: { type: "string" },
               phone: { type: "string" },
               role_id: { type: "integer" },
+              employee_id: { type: "integer", nullable: true },
               role: { "$ref": "#/components/schemas/Role" },
+              employee: { "$ref": "#/components/schemas/Employee" },
               active: { type: "boolean" },
               created_at: { type: "string", format: "date-time" },
               updated_at: { type: "string", format: "date-time" }
@@ -154,8 +157,39 @@ class ApiDocsController < ActionController::API
               check_in: { type: "string" },
               check_out: { type: "string" },
               status: { type: "string", enum: ["present", "absent", "late", "on_leave"] },
+              notes: { type: "string" },
+              employee: { "$ref": "#/components/schemas/Employee" },
+              hours_worked: { type: "number", format: "float", nullable: true }
+            }
+          },
+          PortalAttendanceToday: {
+            type: "object",
+            properties: {
+              employee: { "$ref": "#/components/schemas/Employee" },
+              work_date: { type: "string", format: "date" },
+              attendance_record: { "$ref": "#/components/schemas/AttendanceRecord" },
+              can_punch_in: { type: "boolean" },
+              can_punch_out: { type: "boolean" }
+            }
+          },
+          AttendancePunchRequest: {
+            type: "object",
+            properties: {
+              punch_type: { type: "string", enum: ["in", "out"], description: "Optional. Omit to auto punch in first, then punch out." },
               notes: { type: "string" }
             }
+          },
+          AttendancePunchResponse: {
+            allOf: [
+              { "$ref": "#/components/schemas/AttendanceRecord" },
+              {
+                type: "object",
+                properties: {
+                  punch_type: { type: "string", enum: ["in", "out"] },
+                  punched_at: { type: "string", format: "date-time" }
+                }
+              }
+            ]
           },
           Payroll: {
             type: "object",
@@ -261,6 +295,40 @@ class ApiDocsController < ActionController::API
             security: [{ bearerAuth: [] }],
             responses: {
               "204": { description: "Session destroyed" }
+            }
+          }
+        },
+        "/api/v1/portal/attendance/today": {
+          get: {
+            tags: ["Portal"],
+            summary: "Get current employee's attendance for today",
+            security: [{ bearerAuth: [] }],
+            responses: {
+              "200": { description: "Today's portal attendance state", content: { "application/json": { schema: { "$ref": "#/components/schemas/PortalAttendanceToday" } } } },
+              "401": { description: "Authentication required", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } },
+              "404": { description: "Employee profile not found", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } }
+            }
+          }
+        },
+        "/api/v1/portal/attendance/punch": {
+          post: {
+            tags: ["Portal"],
+            summary: "Punch current employee attendance from portal",
+            description: "First punch creates today's check-in. Next punch sets check-out for the same day.",
+            security: [{ bearerAuth: [] }],
+            requestBody: {
+              required: false,
+              content: {
+                "application/json": {
+                  schema: { "$ref": "#/components/schemas/AttendancePunchRequest" }
+                }
+              }
+            },
+            responses: {
+              "200": { description: "Punch recorded", content: { "application/json": { schema: { "$ref": "#/components/schemas/AttendancePunchResponse" } } } },
+              "401": { description: "Authentication required", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } },
+              "404": { description: "Employee profile not found", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } },
+              "422": { description: "Validation error", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } }
             }
           }
         },

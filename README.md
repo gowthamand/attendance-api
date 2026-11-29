@@ -51,10 +51,13 @@ API base URL:
 http://localhost:3000/api/v1
 ```
 
-Demo login:
+Demo logins:
 
 ```bash
 admin@example.com / password123
+anika.rao@example.com / password123
+vikram.singh@example.com / password123
+meera.iyer@example.com / password123
 ```
 
 ## API Documentation
@@ -74,6 +77,7 @@ The Swagger UI documents these endpoint groups:
 |---|---|
 | System | `GET /up` |
 | Authentication | `POST /api/v1/login`, `GET /api/v1/session`, `DELETE /api/v1/session` |
+| Employee Portal | `GET /api/v1/portal/attendance/today`, `POST /api/v1/portal/attendance/punch` |
 | Employees | `/api/v1/employees`, `/api/v1/employees/{id}` |
 | Users | `/api/v1/users`, `/api/v1/users/{id}` |
 | Roles | `/api/v1/roles`, `/api/v1/roles/{id}` |
@@ -88,6 +92,8 @@ To test protected endpoints in Swagger UI:
 2. Copy the returned `token`.
 3. Click `Authorize` in Swagger UI.
 4. Paste the token into the bearer auth field.
+
+Employee portal attendance punch endpoints let a logged-in employee user check today's attendance state and punch in/out for the current day. The user must be linked to an employee through `employee_id` or by matching the employee email.
 
 Payroll endpoints are admin-only and include payment details, salary components, deductions, payment status, and payslip metadata.
 
