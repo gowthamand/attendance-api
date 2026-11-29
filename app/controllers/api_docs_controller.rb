@@ -7,6 +7,28 @@ class ApiDocsController < ActionController::API
     render json: self.class.openapi_spec
   end
 
+  def favicon
+    render body: self.class.favicon_svg, content_type: "image/svg+xml"
+  end
+
+  def webmanifest
+    render json: {
+      name: "Attendance API",
+      short_name: "Attendance",
+      icons: [
+        {
+          src: "/favicon.svg",
+          sizes: "any",
+          type: "image/svg+xml",
+          purpose: "any maskable"
+        }
+      ],
+      theme_color: "#2563eb",
+      background_color: "#f6f8fa",
+      display: "standalone"
+    }
+  end
+
   def self.openapi_spec
     {
       openapi: "3.0.3",
@@ -317,6 +339,25 @@ class ApiDocsController < ActionController::API
     }
   end
 
+  def self.favicon_svg
+    <<~SVG
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#2563eb"/>
+            <stop offset="1" stop-color="#0f172a"/>
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+        <rect x="12" y="15" width="40" height="35" rx="6" fill="#ffffff"/>
+        <rect x="12" y="15" width="40" height="11" rx="6" fill="#60a5fa"/>
+        <rect x="20" y="9" width="5" height="13" rx="2.5" fill="#bfdbfe"/>
+        <rect x="39" y="9" width="5" height="13" rx="2.5" fill="#bfdbfe"/>
+        <path d="M22 37l7 7 15-18" fill="none" stroke="#16a34a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    SVG
+  end
+
   private
 
   def swagger_ui_html
@@ -327,6 +368,11 @@ class ApiDocsController < ActionController::API
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <title>Attendance API Docs</title>
+          <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+          <link rel="shortcut icon" href="/favicon.ico">
+          <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+          <link rel="manifest" href="/site.webmanifest">
+          <meta name="theme-color" content="#2563eb">
           <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
           <style>
             body { margin: 0; background: #f6f8fa; }

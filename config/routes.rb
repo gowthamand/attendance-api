@@ -4,6 +4,12 @@ Rails.application.routes.draw do
   get "api-docs", to: "api_docs#show"
   get "api-docs/openapi", to: "api_docs#openapi"
   get "api-docs/openapi.json", to: "api_docs#openapi"
+  get "favicon.ico", to: "api_docs#favicon"
+  get "favicon.png", to: "api_docs#favicon"
+  get "favicon.svg", to: "api_docs#favicon"
+  get "apple-touch-icon.png", to: "api_docs#favicon"
+  get "apple-touch-icon-precomposed.png", to: "api_docs#favicon"
+  get "site.webmanifest", to: "api_docs#webmanifest"
   get "up", to: proc { [200, { "Content-Type" => "application/json" }, ['{"status":"ok"}']] }
 
   namespace :api do
