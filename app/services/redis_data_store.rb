@@ -1,4 +1,5 @@
 require "bcrypt"
+require "bigdecimal"
 require "date"
 require "json"
 
@@ -6,6 +7,9 @@ class RedisDataStore
   DATA_KEY = "attendance:data:v1"
   ATTENDANCE_STATUSES = %w[present absent late on_leave].freeze
   LEAVE_STATUSES = %w[pending approved rejected cancelled].freeze
+  PAYMENT_STATUSES = %w[draft pending paid failed cancelled].freeze
+  PAYMENT_METHODS = %w[bank_transfer cash check upi card other].freeze
+  PAYSLIP_STATUSES = %w[not_generated generated sent downloaded].freeze
 
   class Error < StandardError
     attr_reader :messages
@@ -239,6 +243,7 @@ class RedisDataStore
         record = find_record(current, "employees", id)
         current["employees"].delete(record)
         current["attendance_records"].delete_if { |attendance_record| attendance_record["employee_id"].to_i == record["id"].to_i }
+        current["payrolls"].delete_if { |payroll| payroll["employee_id"].to_i == record["id"].to_i }
         true
       end
     end
@@ -312,6 +317,105 @@ class RedisDataStore
       }
     end
 
+
+    def payroll(id)
+      current = data
+      serialize_payroll(find_record(current, "payrolls", id), current)
+    end
+
+    def payroll_payslip(id)
+      current = data
+      record = find_record(current, "payrolls", id)
+      serialized = serialize_payroll(record, current)
+      {
+        "payslip_number" => serialized["payslip_number"],
+        "payslip_status" => serialized["payslip_status"],
+        "payslip_generated_at" => serialized["payslip_generated_at"],
+        "payslip_url" => serialized["payslip_url"],
+        "employee" => serialized["employee"],
+        "pay_period" => {
+          "start" => serialized["pay_period_start"],
+          "end" => serialized["pay_period_end"],
+          "pay_date" => serialized["pay_date"]
+        },
+        "payment" => {
+          "currency" => serialized["currency"],
+          "method" => serialized["payment_method"],
+          "status" => serialized["payment_status"],
+          "transaction_reference" => serialized["transaction_reference"],
+          "bank_name" => serialized["bank_name"],
+          "bank_account_last4" => serialized["bank_account_last4"]
+        },
+        "earnings" => {
+          "basic_salary" => serialized["basic_salary"],
+          "allowances" => serialized["allowances"],
+          "bonuses" => serialized["bonuses"],
+          "overtime_hours" => serialized["overtime_hours"],
+          "overtime_rate" => serialized["overtime_rate"],
+          "overtime_pay" => serialized["overtime_pay"],
+          "gross_pay" => serialized["gross_pay"]
+        },
+        "deductions" => {
+          "tax_deduction" => serialized["tax_deduction"],
+          "provident_fund" => serialized["provident_fund"],
+          "insurance_deduction" => serialized["insurance_deduction"],
+          "other_deductions" => serialized["other_deductions"],
+          "total_deductions" => serialized["total_deductions"]
+        },
+        "net_pay" => serialized["net_pay"],
+        "notes" => serialized["notes"]
+      }
+    end
+
+    def payrolls(filters = {})
+      current = data
+      records = current["payrolls"]
+      records = records.select { |record| record["employee_id"].to_i == filters[:employee_id].to_i } if filters[:employee_id].present?
+      records = records.select { |record| record["pay_period_start"].to_s == filters[:pay_period_start].to_s } if filters[:pay_period_start].present?
+      records = records.select { |record| record["pay_period_end"].to_s == filters[:pay_period_end].to_s } if filters[:pay_period_end].present?
+      records = records.select { |record| record["payment_status"].to_s == filters[:payment_status].to_s } if filters[:payment_status].present?
+      records = records.select { |record| record["payslip_status"].to_s == filters[:payslip_status].to_s } if filters[:payslip_status].present?
+      records.sort_by { |record| [record["pay_period_end"].to_s, record["pay_date"].to_s] }.reverse.map { |record| serialize_payroll(record, current) }
+    end
+
+    def create_payroll(attrs)
+      with_data do |current|
+        values = payroll_attributes(attrs)
+        validate_payroll!(current, values, nil)
+        id = next_id(current, "payrolls")
+        now = timestamp
+        record = clean_payroll_values(values).merge(
+          "id" => id,
+          "payslip_number" => values["payslip_number"].presence || format("PAYSLIP-%06d", id),
+          "created_at" => now,
+          "updated_at" => now
+        )
+        current["payrolls"] << record
+        serialize_payroll(record, current)
+      end
+    end
+
+    def update_payroll(id, attrs)
+      with_data do |current|
+        record = find_record(current, "payrolls", id)
+        values = payroll_attributes(attrs)
+        merged = record.merge(values)
+        validate_payroll!(current, merged, record["id"])
+        record.merge!(clean_payroll_values(merged))
+        record["payslip_number"] = merged["payslip_number"].presence || record["payslip_number"].presence || format("PAYSLIP-%06d", record["id"].to_i)
+        record["updated_at"] = timestamp
+        serialize_payroll(record, current)
+      end
+    end
+
+    def delete_payroll(id)
+      with_data do |current|
+        record = find_record(current, "payrolls", id)
+        current["payrolls"].delete(record)
+        true
+      end
+    end
+
     def leave_request(id)
       current = data
       serialize_leave_request(find_record(current, "leave_requests", id), current)
@@ -370,7 +474,11 @@ class RedisDataStore
       raise ConfigurationError, "Upstash Redis environment variables are required" unless UpstashRedis.configured?
 
       raw = UpstashRedis.get(DATA_KEY)
-      return JSON.parse(raw) if raw.present?
+      if raw.present?
+        parsed = JSON.parse(raw)
+        save_data(parsed) if ensure_data_shape!(parsed)
+        return parsed
+      end
 
       seed_data.tap { |seeded| save_data(seeded) }
     end
@@ -398,7 +506,9 @@ class RedisDataStore
         { "id" => 6, "name" => "leave.manage", "resource" => "leave", "action" => "manage", "description" => "Create and update leave requests" },
         { "id" => 7, "name" => "users.read", "resource" => "users", "action" => "read", "description" => "View application users" },
         { "id" => 8, "name" => "users.manage", "resource" => "users", "action" => "manage", "description" => "Create and update users" },
-        { "id" => 9, "name" => "roles.manage", "resource" => "roles", "action" => "manage", "description" => "Manage roles and permissions" }
+        { "id" => 9, "name" => "roles.manage", "resource" => "roles", "action" => "manage", "description" => "Manage roles and permissions" },
+        { "id" => 10, "name" => "payroll.read", "resource" => "payroll", "action" => "read", "description" => "View payroll and payslip records" },
+        { "id" => 11, "name" => "payroll.manage", "resource" => "payroll", "action" => "manage", "description" => "Create and update payroll and payslip records" }
       ].map { |record| record.merge("created_at" => now, "updated_at" => now) }
       roles = [
         { "id" => 1, "name" => "Admin", "description" => "Full access to attendance and user administration", "active" => true, "permission_ids" => permissions.map { |permission| permission["id"] } },
@@ -429,6 +539,61 @@ class RedisDataStore
           "updated_at" => now
         }
       end
+      payrolls = employees.each_with_index.map do |employee, index|
+        basic_salary = [85_000, 72_500, 58_000][index]
+        allowances = [12_000, 9_500, 7_500][index]
+        bonuses = [5_000, 3_000, 2_000][index]
+        overtime_hours = [4, 2, 0][index]
+        overtime_rate = [800, 700, 600][index]
+        tax_deduction = [9_000, 7_200, 5_400][index]
+        provident_fund = [5_000, 4_200, 3_400][index]
+        insurance_deduction = [1_500, 1_500, 1_200][index]
+        other_deductions = [0, 500, 0][index]
+        totals = payroll_totals(
+          "basic_salary" => basic_salary,
+          "allowances" => allowances,
+          "bonuses" => bonuses,
+          "overtime_hours" => overtime_hours,
+          "overtime_rate" => overtime_rate,
+          "tax_deduction" => tax_deduction,
+          "provident_fund" => provident_fund,
+          "insurance_deduction" => insurance_deduction,
+          "other_deductions" => other_deductions
+        )
+        {
+          "id" => index + 1,
+          "employee_id" => employee["id"],
+          "pay_period_start" => date_string(Date.current.beginning_of_month),
+          "pay_period_end" => date_string(Date.current.end_of_month),
+          "pay_date" => date_string(Date.current.end_of_month),
+          "currency" => "INR",
+          "payment_method" => "bank_transfer",
+          "payment_status" => index.zero? ? "paid" : "pending",
+          "transaction_reference" => index.zero? ? "TXN-SEED-001" : nil,
+          "bank_name" => "Seed Bank",
+          "bank_account_last4" => format("%04d", 1200 + index),
+          "basic_salary" => money_value(basic_salary),
+          "allowances" => money_value(allowances),
+          "bonuses" => money_value(bonuses),
+          "overtime_hours" => decimal_value(overtime_hours),
+          "overtime_rate" => money_value(overtime_rate),
+          "overtime_pay" => totals["overtime_pay"],
+          "gross_pay" => totals["gross_pay"],
+          "tax_deduction" => money_value(tax_deduction),
+          "provident_fund" => money_value(provident_fund),
+          "insurance_deduction" => money_value(insurance_deduction),
+          "other_deductions" => money_value(other_deductions),
+          "total_deductions" => totals["total_deductions"],
+          "net_pay" => totals["net_pay"],
+          "payslip_number" => format("PAYSLIP-%06d", index + 1),
+          "payslip_status" => index.zero? ? "generated" : "not_generated",
+          "payslip_generated_at" => index.zero? ? now : nil,
+          "payslip_url" => nil,
+          "notes" => "Seed payroll",
+          "created_at" => now,
+          "updated_at" => now
+        }
+      end
       leave_requests = users.each_with_index.map do |user, index|
         {
           "id" => index + 1,
@@ -444,19 +609,21 @@ class RedisDataStore
       end
       {
         "meta" => {
-          "permissions_next_id" => 10,
+          "permissions_next_id" => 12,
           "roles_next_id" => 4,
           "users_next_id" => 4,
           "employees_next_id" => 4,
           "attendance_records_next_id" => 4,
-          "leave_requests_next_id" => 4
+          "leave_requests_next_id" => 4,
+          "payrolls_next_id" => 4
         },
         "permissions" => permissions,
         "roles" => roles,
         "users" => users,
         "employees" => employees,
         "attendance_records" => attendance_records,
-        "leave_requests" => leave_requests
+        "leave_requests" => leave_requests,
+        "payrolls" => payrolls
       }
     end
 
@@ -468,6 +635,54 @@ class RedisDataStore
       key = "#{collection}_next_id"
       current["meta"][key] ||= current[collection].map { |record| record["id"].to_i }.max.to_i + 1
       current["meta"][key].tap { current["meta"][key] += 1 }
+    end
+
+    def ensure_data_shape!(current)
+      changed = false
+      current["meta"] ||= {}
+      %w[permissions roles users employees attendance_records leave_requests payrolls].each do |collection|
+        next if current[collection].is_a?(Array)
+
+        current[collection] = []
+        changed = true
+      end
+      %w[permissions roles users employees attendance_records leave_requests payrolls].each do |collection|
+        key = "#{collection}_next_id"
+        next if current["meta"][key].present?
+
+        current["meta"][key] = current[collection].map { |record| record["id"].to_i }.max.to_i + 1
+        changed = true
+      end
+      changed = true if ensure_permission!(current, "payroll.read", "payroll", "read", "View payroll and payslip records")
+      changed = true if ensure_permission!(current, "payroll.manage", "payroll", "manage", "Create and update payroll and payslip records")
+      admin_role = current["roles"].find { |role| role["name"] == "Admin" }
+      if admin_role
+        permission_ids = current["permissions"].map { |permission| permission["id"].to_i }
+        current_ids = normalize_ids(admin_role["permission_ids"])
+        missing_ids = permission_ids - current_ids
+        if missing_ids.any?
+          admin_role["permission_ids"] = current_ids + missing_ids
+          admin_role["updated_at"] = timestamp
+          changed = true
+        end
+      end
+      changed
+    end
+
+    def ensure_permission!(current, name, resource, action, description)
+      return false if current["permissions"].any? { |permission| permission["name"] == name }
+
+      now = timestamp
+      current["permissions"] << {
+        "id" => next_id(current, "permissions"),
+        "name" => name,
+        "resource" => resource,
+        "action" => action,
+        "description" => description,
+        "created_at" => now,
+        "updated_at" => now
+      }
+      true
     end
 
     def attributes(attrs, allowed)
@@ -541,6 +756,42 @@ class RedisDataStore
       raise ValidationError, messages if messages.any?
     end
 
+
+    def payroll_attributes(attrs)
+      attributes(attrs, %w[employee_id pay_period_start pay_period_end pay_date currency payment_method payment_status transaction_reference bank_name bank_account_last4 basic_salary allowances bonuses overtime_hours overtime_rate gross_pay tax_deduction provident_fund insurance_deduction other_deductions total_deductions net_pay payslip_number payslip_status payslip_generated_at payslip_url notes])
+    end
+
+    def validate_payroll!(current, values, existing_id)
+      messages = []
+      messages << "Employee must exist" unless current["employees"].any? { |employee| employee["id"].to_i == values["employee_id"].to_i }
+      messages << "Pay period start can't be blank" if values["pay_period_start"].blank?
+      messages << "Pay period start is invalid" if values["pay_period_start"].present? && !valid_date?(values["pay_period_start"])
+      messages << "Pay period end can't be blank" if values["pay_period_end"].blank?
+      messages << "Pay period end is invalid" if values["pay_period_end"].present? && !valid_date?(values["pay_period_end"])
+      messages << "Pay date can't be blank" if values["pay_date"].blank?
+      messages << "Pay date is invalid" if values["pay_date"].present? && !valid_date?(values["pay_date"])
+      messages << "Currency can't be blank" if values["currency"].blank?
+      messages << "Payment method is invalid" unless PAYMENT_METHODS.include?((values["payment_method"].presence || "bank_transfer").to_s)
+      messages << "Payment status is invalid" unless PAYMENT_STATUSES.include?((values["payment_status"].presence || "pending").to_s)
+      messages << "Payslip status is invalid" unless PAYSLIP_STATUSES.include?((values["payslip_status"].presence || "not_generated").to_s)
+      if values["pay_period_start"].present? && values["pay_period_end"].present? && valid_date?(values["pay_period_start"]) && valid_date?(values["pay_period_end"]) && Date.iso8601(date_string(values["pay_period_end"])) < Date.iso8601(date_string(values["pay_period_start"]))
+        messages << "Pay period end must be on or after pay period start"
+      end
+      if values["employee_id"].present? && values["pay_period_start"].present? && values["pay_period_end"].present?
+        messages << "Employee payroll period has already been taken" if current["payrolls"].any? { |record| record["id"].to_i != existing_id.to_i && record["employee_id"].to_i == values["employee_id"].to_i && record["pay_period_start"].to_s == date_string(values["pay_period_start"]) && record["pay_period_end"].to_s == date_string(values["pay_period_end"]) }
+      end
+      if values["payslip_number"].present?
+        messages << "Payslip number has already been taken" if current["payrolls"].any? { |record| record["id"].to_i != existing_id.to_i && record["payslip_number"].to_s == values["payslip_number"].to_s.strip }
+      end
+      messages << "Bank account last4 must be 4 digits" if values["bank_account_last4"].present? && !values["bank_account_last4"].to_s.match?(/\A\d{4}\z/)
+      %w[basic_salary allowances bonuses overtime_hours overtime_rate gross_pay tax_deduction provident_fund insurance_deduction other_deductions total_deductions net_pay].each do |field|
+        messages << "#{field.humanize} must be a number" if values[field].present? && !numeric?(values[field])
+        messages << "#{field.humanize} must be greater than or equal to 0" if values[field].present? && numeric?(values[field]) && decimal_value(values[field]).negative?
+      end
+      messages << "Net pay must be greater than or equal to 0" if messages.empty? && payroll_totals(values)["net_pay"].negative?
+      raise ValidationError, messages if messages.any?
+    end
+
     def clean_user_values(values)
       values.slice("first_name", "last_name", "email", "phone", "role_id", "active").merge(
         "first_name" => values["first_name"].to_s.strip,
@@ -592,6 +843,41 @@ class RedisDataStore
       )
     end
 
+
+    def clean_payroll_values(values)
+      totals = payroll_totals(values)
+      values.slice("employee_id", "pay_period_start", "pay_period_end", "pay_date", "currency", "payment_method", "payment_status", "transaction_reference", "bank_name", "bank_account_last4", "payslip_number", "payslip_status", "payslip_generated_at", "payslip_url", "notes").merge(
+        "employee_id" => values["employee_id"].to_i,
+        "pay_period_start" => date_string(values["pay_period_start"]),
+        "pay_period_end" => date_string(values["pay_period_end"]),
+        "pay_date" => date_string(values["pay_date"]),
+        "currency" => values["currency"].presence || "INR",
+        "payment_method" => values["payment_method"].presence || "bank_transfer",
+        "payment_status" => values["payment_status"].presence || "pending",
+        "transaction_reference" => blank_to_nil(values["transaction_reference"]),
+        "bank_name" => blank_to_nil(values["bank_name"]),
+        "bank_account_last4" => blank_to_nil(values["bank_account_last4"]),
+        "basic_salary" => money_value(values["basic_salary"]),
+        "allowances" => money_value(values["allowances"]),
+        "bonuses" => money_value(values["bonuses"]),
+        "overtime_hours" => decimal_value(values["overtime_hours"]),
+        "overtime_rate" => money_value(values["overtime_rate"]),
+        "overtime_pay" => totals["overtime_pay"],
+        "gross_pay" => totals["gross_pay"],
+        "tax_deduction" => money_value(values["tax_deduction"]),
+        "provident_fund" => money_value(values["provident_fund"]),
+        "insurance_deduction" => money_value(values["insurance_deduction"]),
+        "other_deductions" => money_value(values["other_deductions"]),
+        "total_deductions" => totals["total_deductions"],
+        "net_pay" => totals["net_pay"],
+        "payslip_number" => values["payslip_number"].present? ? values["payslip_number"].to_s.strip : nil,
+        "payslip_status" => values["payslip_status"].presence || "not_generated",
+        "payslip_generated_at" => blank_to_nil(values["payslip_generated_at"]),
+        "payslip_url" => blank_to_nil(values["payslip_url"]),
+        "notes" => blank_to_nil(values["notes"])
+      )
+    end
+
     def clean_leave_request_values(values)
       values.slice("start_date", "end_date", "leave_type", "reason", "status").merge(
         "start_date" => date_string(values["start_date"]),
@@ -626,6 +912,14 @@ class RedisDataStore
       )
     end
 
+
+    def serialize_payroll(record, current)
+      employee = current["employees"].find { |item| item["id"].to_i == record["employee_id"].to_i }
+      record.merge(
+        "employee" => employee&.slice("id", "first_name", "last_name", "email", "department", "position", "active")
+      )
+    end
+
     def serialize_leave_request(record, current)
       user_record = current["users"].find { |item| item["id"].to_i == record["user_id"].to_i }
       record.merge("user" => user_record ? serialize_user(user_record, current).slice("id", "first_name", "last_name", "email", "full_name") : nil)
@@ -655,6 +949,55 @@ class RedisDataStore
 
     def truthy?(value)
       cast_boolean(value)
+    end
+
+
+    def payroll_totals(values)
+      basic_salary = money_value(values["basic_salary"])
+      allowances = money_value(values["allowances"])
+      bonuses = money_value(values["bonuses"])
+      overtime_hours = decimal_value(values["overtime_hours"])
+      overtime_rate = money_value(values["overtime_rate"])
+      overtime_pay = money_value(overtime_hours * overtime_rate)
+      gross_pay = values["gross_pay"].present? ? money_value(values["gross_pay"]) : money_value(basic_salary + allowances + bonuses + overtime_pay)
+      tax_deduction = money_value(values["tax_deduction"])
+      provident_fund = money_value(values["provident_fund"])
+      insurance_deduction = money_value(values["insurance_deduction"])
+      other_deductions = money_value(values["other_deductions"])
+      total_deductions = values["total_deductions"].present? ? money_value(values["total_deductions"]) : money_value(tax_deduction + provident_fund + insurance_deduction + other_deductions)
+      net_pay = values["net_pay"].present? ? money_value(values["net_pay"]) : money_value(gross_pay - total_deductions)
+      {
+        "overtime_pay" => overtime_pay,
+        "gross_pay" => gross_pay,
+        "total_deductions" => total_deductions,
+        "net_pay" => net_pay
+      }
+    end
+
+    def money_value(value)
+      decimal_value(value).round(2)
+    end
+
+    def decimal_value(value)
+      return 0.0 if value.blank?
+
+      BigDecimal(value.to_s).to_f
+    rescue ArgumentError
+      0.0
+    end
+
+    def numeric?(value)
+      BigDecimal(value.to_s)
+      true
+    rescue ArgumentError
+      false
+    end
+
+    def valid_date?(value)
+      Date.iso8601(date_string(value))
+      true
+    rescue ArgumentError
+      false
     end
 
     def timestamp

@@ -35,7 +35,7 @@ class ApiDocsController < ActionController::API
       info: {
         title: "Attendance API",
         version: "1.0.0",
-        description: "Rails API backend for employee attendance, leave, roles, permissions, and users."
+        description: "Rails API backend for employee attendance, leave, payroll, payslips, roles, permissions, and users."
       },
       servers: [
         { url: "/", description: "Current deployment" }
@@ -48,7 +48,8 @@ class ApiDocsController < ActionController::API
         { name: "Roles" },
         { name: "Permissions" },
         { name: "Leave Requests" },
-        { name: "Attendance Records" }
+        { name: "Attendance Records" },
+        { name: "Payrolls" }
       ],
       components: {
         securitySchemes: {
@@ -155,6 +156,57 @@ class ApiDocsController < ActionController::API
               status: { type: "string", enum: ["present", "absent", "late", "on_leave"] },
               notes: { type: "string" }
             }
+          },
+          Payroll: {
+            type: "object",
+            properties: {
+              id: { type: "integer" },
+              employee_id: { type: "integer" },
+              employee: { "$ref": "#/components/schemas/Employee" },
+              pay_period_start: { type: "string", format: "date" },
+              pay_period_end: { type: "string", format: "date" },
+              pay_date: { type: "string", format: "date" },
+              currency: { type: "string", example: "INR" },
+              payment_method: { type: "string", enum: ["bank_transfer", "cash", "check", "upi", "card", "other"] },
+              payment_status: { type: "string", enum: ["draft", "pending", "paid", "failed", "cancelled"] },
+              transaction_reference: { type: "string" },
+              bank_name: { type: "string" },
+              bank_account_last4: { type: "string", example: "1234" },
+              basic_salary: { type: "number", format: "float" },
+              allowances: { type: "number", format: "float" },
+              bonuses: { type: "number", format: "float" },
+              overtime_hours: { type: "number", format: "float" },
+              overtime_rate: { type: "number", format: "float" },
+              overtime_pay: { type: "number", format: "float" },
+              gross_pay: { type: "number", format: "float" },
+              tax_deduction: { type: "number", format: "float" },
+              provident_fund: { type: "number", format: "float" },
+              insurance_deduction: { type: "number", format: "float" },
+              other_deductions: { type: "number", format: "float" },
+              total_deductions: { type: "number", format: "float" },
+              net_pay: { type: "number", format: "float" },
+              payslip_number: { type: "string" },
+              payslip_status: { type: "string", enum: ["not_generated", "generated", "sent", "downloaded"] },
+              payslip_generated_at: { type: "string", format: "date-time" },
+              payslip_url: { type: "string" },
+              notes: { type: "string" }
+            }
+          },
+          Payslip: {
+            type: "object",
+            properties: {
+              payslip_number: { type: "string" },
+              payslip_status: { type: "string" },
+              payslip_generated_at: { type: "string", format: "date-time" },
+              payslip_url: { type: "string" },
+              employee: { "$ref": "#/components/schemas/Employee" },
+              pay_period: { type: "object" },
+              payment: { type: "object" },
+              earnings: { type: "object" },
+              deductions: { type: "object" },
+              net_pay: { type: "number", format: "float" },
+              notes: { type: "string" }
+            }
           }
         }
       },
@@ -222,6 +274,24 @@ class ApiDocsController < ActionController::API
         "/api/v1/permissions/{id}": member_path("Permissions", "Permission"),
         "/api/v1/leave_requests": collection_path("Leave Requests", "LeaveRequest"),
         "/api/v1/leave_requests/{id}": member_path("Leave Requests", "LeaveRequest"),
+        "/api/v1/payrolls": collection_path("Payrolls", "Payroll", [{ name: "employee_id", in: "query", required: false, schema: { type: "integer" } }, { name: "pay_period_start", in: "query", required: false, schema: { type: "string", format: "date" } }, { name: "pay_period_end", in: "query", required: false, schema: { type: "string", format: "date" } }, { name: "payment_status", in: "query", required: false, schema: { type: "string" } }, { name: "payslip_status", in: "query", required: false, schema: { type: "string" } }]),
+        "/api/v1/payrolls/{id}": member_path("Payrolls", "Payroll"),
+        "/api/v1/payrolls/{id}/payslip": {
+          get: {
+            tags: ["Payrolls"],
+            summary: "Get payroll payslip details",
+            security: [{ bearerAuth: [] }],
+            parameters: [
+              { name: "id", in: "path", required: true, schema: { type: "integer" } }
+            ],
+            responses: {
+              "200": { description: "Payslip response", content: { "application/json": { schema: { "$ref": "#/components/schemas/Payslip" } } } },
+              "401": { description: "Authentication required", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } },
+              "403": { description: "Admin access required", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } },
+              "404": { description: "Not found", content: { "application/json": { schema: { "$ref": "#/components/schemas/Error" } } } }
+            }
+          }
+        },
         "/api/v1/attendance_records": collection_path("Attendance Records", "AttendanceRecord", [{ name: "employee_id", in: "query", required: false, schema: { type: "integer" } }, { name: "work_date", in: "query", required: false, schema: { type: "string", format: "date" } }]),
         "/api/v1/attendance_records/{id}": member_path("Attendance Records", "AttendanceRecord"),
         "/api/v1/attendance_records/summary": {

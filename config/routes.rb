@@ -23,6 +23,11 @@ Rails.application.routes.draw do
       resources :roles
       resources :permissions
       resources :leave_requests
+      resources :payrolls do
+        member do
+          get :payslip
+        end
+      end
       resources :attendance_records do
         collection do
           get :summary

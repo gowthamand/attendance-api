@@ -80,6 +80,7 @@ The Swagger UI documents these endpoint groups:
 | Permissions | `/api/v1/permissions`, `/api/v1/permissions/{id}` |
 | Leave Requests | `/api/v1/leave_requests`, `/api/v1/leave_requests/{id}` |
 | Attendance Records | `/api/v1/attendance_records`, `/api/v1/attendance_records/{id}`, `GET /api/v1/attendance_records/summary` |
+| Payrolls | `/api/v1/payrolls`, `/api/v1/payrolls/{id}`, `GET /api/v1/payrolls/{id}/payslip` |
 
 To test protected endpoints in Swagger UI:
 
@@ -87,6 +88,8 @@ To test protected endpoints in Swagger UI:
 2. Copy the returned `token`.
 3. Click `Authorize` in Swagger UI.
 4. Paste the token into the bearer auth field.
+
+Payroll endpoints are admin-only and include payment details, salary components, deductions, payment status, and payslip metadata.
 
 ## Deploy to Render
 
