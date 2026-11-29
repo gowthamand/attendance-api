@@ -57,6 +57,37 @@ Demo login:
 admin@example.com / password123
 ```
 
+## API Documentation
+
+Interactive Swagger API docs are available from the Rails app.
+
+| Page | Local URL | Production URL |
+|---|---|---|
+| Swagger UI | `http://localhost:3000/` | `https://attendance-api-delta-nine.vercel.app/` |
+| Swagger UI alias | `http://localhost:3000/docs` | `https://attendance-api-delta-nine.vercel.app/docs` |
+| OpenAPI JSON | `http://localhost:3000/api-docs/openapi.json` | `https://attendance-api-delta-nine.vercel.app/api-docs/openapi.json` |
+| Health check | `http://localhost:3000/up` | `https://attendance-api-delta-nine.vercel.app/up` |
+
+The Swagger UI documents these endpoint groups:
+
+| Group | Endpoints |
+|---|---|
+| System | `GET /up` |
+| Authentication | `POST /api/v1/login`, `GET /api/v1/session`, `DELETE /api/v1/session` |
+| Employees | `/api/v1/employees`, `/api/v1/employees/{id}` |
+| Users | `/api/v1/users`, `/api/v1/users/{id}` |
+| Roles | `/api/v1/roles`, `/api/v1/roles/{id}` |
+| Permissions | `/api/v1/permissions`, `/api/v1/permissions/{id}` |
+| Leave Requests | `/api/v1/leave_requests`, `/api/v1/leave_requests/{id}` |
+| Attendance Records | `/api/v1/attendance_records`, `/api/v1/attendance_records/{id}`, `GET /api/v1/attendance_records/summary` |
+
+To test protected endpoints in Swagger UI:
+
+1. Call `POST /api/v1/login` with the demo credentials.
+2. Copy the returned `token`.
+3. Click `Authorize` in Swagger UI.
+4. Paste the token into the bearer auth field.
+
 ## Deploy to Render
 
 1. Push this repo to GitHub.
